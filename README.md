@@ -49,13 +49,14 @@ The cards read the sensors the add-on pushes to Home Assistant (`sensor.filament
 | Integration | What the cards read |
 |---|---|
 | <img src="https://raw.githubusercontent.com/juju35/ha-filament-card/main/images/filament_manager.png" alt="" width="16"> [Filament Manager](https://github.com/cgradl/filament-manager) (add-on, Bambu Lab printers) | `sensor.filament_manager_pending_usages` (prints to confirm), `_low_stock_spools` (spools under the threshold), `_ams_unmatched` (trays with no matching spool), `_total_spools` and `_consumed_spools` (by material), `_last_print` (last print, and its history for the log) and `sensor.filament_manager_printer_<name>_status` (one per printer) |
+| Bambu Lab (`bambu_lab`) | Select the filament inventory **count** sensor with a `spools` attribute for stock and low-stock alerts |
 | Any other entity | Set `entities` (YAML) to sensors of your own with the same states and attributes (templates…) |
 
 The add-on writes its sensors through Home Assistant's States API: they are not in the entity registry and come back about 30 seconds after a restart of Home Assistant. The add-on sends no spool color to Home Assistant: the cards color each material themselves (PLA orange, PETG blue, TPU purple, ABS grey…). Details in [How it works](#how-it-works).
 
 ## Prerequisites
 
-Home Assistant 2024.8 or later, with the [Filament Manager](https://github.com/cgradl/filament-manager) add-on installed and running. The print log needs the recorder (on by default).
+Home Assistant 2024.8 or later, with the [Filament Manager](https://github.com/cgradl/filament-manager) add-on or a Bambu Lab filament inventory sensor. The print log needs the add-on and recorder (on by default).
 
 <!-- ha-marketplace:exclude-start -->
 ## Installation
@@ -110,6 +111,37 @@ type: custom:filament-card
 type: custom:filament-mini-card
 ```
 
+### Bambu Lab inventory without the add-on
+
+In either card's editor, **Bambu Lab – Filament Inventory** lists compatible inventory count sensors, excluding weight sensors. When adding a card, a single inventory is preselected if no Filament Manager sensors are detected. With several inventories, choose one from the list. In YAML, replace the example ID with yours:
+
+```yaml
+type: custom:filament-card
+bambu_inventory: sensor.my_filament_inventory
+```
+
+Select **Filament Manager** to return to add-on discovery. Both cards support the inventory sensor. The full card and expanded mini card offer three tabs:
+
+- **Stock** separates available, empty and unknown-weight spools. The header counts all records and sums known weights. Use the counters to navigate, expand a material, then select a color to inspect individual spools or filter by product range. A green dot indicates an AMS match.
+- **AMS** discovers tray sensors, groups them by printer when device metadata is available and shows fill levels, active/loaded status, temperature, humidity and drying time where reported. Select a tray to see its spool. Matching uses `tray_uuid` and inventory `rfid`, not color. Local AMS readings remain available in the full view if the inventory goes offline. The editor supports printer selection and custom AMS names.
+- **Alerts** lists low spools by increasing percentage. Remaining and total grams take precedence over the reported percentage when both give a valid reading. Optional watches report missing materials or material/color combinations. Unknown weights do not trigger a stockout for that combination. RFID checks are separate and do not increase the alert count.
+
+The editor offers these settings without requiring YAML. Example:
+
+```yaml
+type: custom:filament-card
+bambu_inventory: sensor.my_filament_inventory
+default_tab: stock
+compact_stock: true
+low_threshold: 10
+watch_materials:
+  - PETG
+watch_colors:
+  - "PLA · #FFFFFF"
+```
+
+`compact_stock` initially previews six colors in the first material. Set it to `false` to expand all materials and colors. `low_threshold` is an exclusive percentage (1–100, default 10). Watches are empty by default. Choose colors in the editor to use the exact inventory values. Alerts are displayed on the card only.
+
 ### Full options
 
 ```yaml
@@ -159,15 +191,22 @@ default_tab: prints
 | `show_summary` | both | `true` | Summary tiles |
 | `show_printers` | both | `true` | Printer strips |
 | `show_idle_printers` | both | `true` | Strips of the printers that are not printing too |
-| `show_tabs` | both | `true` | Tabs (alerts, stock, prints) |
-| `tabs` | both | all | Tabs shown, among `alerts`, `stock` and `prints`; with one alone, no tab bar |
-| `default_tab` | both | `auto` | Tab opened first: `auto` (alerts when there are some, stock otherwise), `alerts`, `stock` or `prints` |
+| `show_tabs` | both | `true` | Tabs (alerts, stock, prints; stock, AMS, alerts with `bambu_inventory`) |
+| `tabs` | both | all | Tabs shown, among `alerts`, `stock` and `prints` (`stock`, `ams` and `alerts` with `bambu_inventory`); with one alone, no tab bar |
+| `default_tab` | both | `auto` | Tab opened first: `auto` (alerts when there are some, stock otherwise), `alerts`, `stock`, `prints` (or `ams` with `bambu_inventory`) |
 | `days` | both | `7` | Days of the print log (1 to 31), read from the history of the last print sensor |
 | `max_items` | both | `5` | Rows per list (trays, prints to confirm, low spools, previous prints, materials of the stock). Beyond it, the stock gathers the least stocked materials in one *N other materials* row (and bar segment) and the other lists end with *+ N more* |
 | `printers` | both | All | Printer status sensors to show, in this order |
 | `manager_path` | both | Found | Path of the add-on's page in Home Assistant for the **Assign**, **Review** and **Open Filament Manager** buttons (its sidebar panel, found by itself); `""` hides the buttons, and the rows then open their sensor |
 | `currency` | both | Home Assistant's | Currency of the costs (ISO 4217 code) |
 | `entities` | both | The add-on's | *YAML only.* Sensors to read instead of the add-on's: `pending`, `low_stock`, `unmatched`, `last_print`, `total`, `consumed` |
+| `bambu_inventory` | both | – | Entity ID of a Bambu Lab filament inventory count sensor, read instead of the add-on (see [Bambu Lab inventory without the add-on](#bambu-lab-inventory-without-the-add-on)) |
+| `low_threshold` | both | `10` | `bambu_inventory` only: a spool is low under this percentage (1 to 100) |
+| `compact_stock` | both | `true` | `bambu_inventory` only: preview six colors in the first material; `false` expands every material |
+| `watch_materials` | both | – | `bambu_inventory` only: materials reported when none is left (a single value works too) |
+| `watch_colors` | both | – | `bambu_inventory` only: material and color pairs reported when none is left, as `"PLA · #FFFFFF"` |
+| `ams_printer` | both | All | `bambu_inventory` only: the printer whose AMS units are shown |
+| `ams_name_<unit>` | both | – | `bambu_inventory` only: a name for an AMS unit (set from the editor) |
 | `language` | both | Auto | Force language: `fr`, `en`, `de`, `es`, `sr`, `sr-Latn`, `it`, `nl`, `pt`, `pl`, `ro`, `da`, `sv`, `bg`, `ru`, `uk`, `hu`, `sk`, `cs`, `sl`, `lv` or `el` (auto-detects from HA settings) |
 
 ## Screenshots
@@ -207,6 +246,28 @@ Nothing to check: the stock tab opens first and the pill says so:
 | Light | Dark |
 |---|---|
 | <img src="https://raw.githubusercontent.com/juju35/ha-filament-card/main/screenshots/card-all-good.png" alt="filament card all good" width="400"> | <img src="https://raw.githubusercontent.com/juju35/ha-filament-card/main/screenshots/card-all-good-dark.png" alt="filament card all good dark" width="400"> |
+
+### Bambu Lab inventory
+
+A Bambu Lab inventory sensor in place of the add-on (`bambu_inventory`): the stock by material and color, the AMS units with their trays and drying, and the alerts (spools under the threshold, a watched material out of stock; one spool without RFID tag and one tray with no match are listed under the RFID checks).
+
+The stock tab:
+
+| Light | Dark |
+|---|---|
+| <img src="https://raw.githubusercontent.com/juju35/ha-filament-card/main/screenshots/inventory-stock.png" alt="Bambu Lab inventory stock tab" width="400"> | <img src="https://raw.githubusercontent.com/juju35/ha-filament-card/main/screenshots/inventory-stock-dark.png" alt="Bambu Lab inventory stock tab dark" width="400"> |
+
+The AMS tab:
+
+| Light | Dark |
+|---|---|
+| <img src="https://raw.githubusercontent.com/juju35/ha-filament-card/main/screenshots/inventory-ams.png" alt="Bambu Lab inventory AMS tab" width="400"> | <img src="https://raw.githubusercontent.com/juju35/ha-filament-card/main/screenshots/inventory-ams-dark.png" alt="Bambu Lab inventory AMS tab dark" width="400"> |
+
+The alerts tab:
+
+| Light | Dark |
+|---|---|
+| <img src="https://raw.githubusercontent.com/juju35/ha-filament-card/main/screenshots/inventory-alerts.png" alt="Bambu Lab inventory alerts tab" width="400"> | <img src="https://raw.githubusercontent.com/juju35/ha-filament-card/main/screenshots/inventory-alerts-dark.png" alt="Bambu Lab inventory alerts tab dark" width="400"> |
 
 ### Filament Mini Card
 

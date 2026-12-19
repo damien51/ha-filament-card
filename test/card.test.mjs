@@ -20,6 +20,105 @@ const click = (card, dataset, detail = 1) => card.shadowRoot.listeners.click({ c
 
 const fc = load();
 
+test("both pickers preselect only an unambiguous inventory without add-on sensors", () => {
+  const id = "sensor.renamed";
+  const inventory = { state: "1", attributes: { spools: [{ type: "PLA", remaining_g: 200 }] } };
+  const hass = { states: { [id]: inventory, "sensor.weight": { state: "200", attributes: {} } } };
+  for (const Card of [fc.FilamentCard, fc.FilamentMiniCard]) {
+    assert.deepEqual(plain(Card.getStubConfig(hass)), { bambu_inventory: id });
+    assert.deepEqual(plain(Card.getStubConfig(makeHass(hass.states))), {});
+    assert.deepEqual(plain(Card.getStubConfig({ states: { ...hass.states, "sensor.second": inventory } })), {});
+  }
+});
+
+test("the inventory dropdown includes empty Bambu inventories but not other spool sensors", () => {
+  const empty = { state: "0", attributes: { spools: [], friendly_name: "Workshop" } };
+  const editor = new fc.FilamentCardEditor();
+  editor.hass = makeHass({ "sensor.shop": empty, "sensor.other": empty }, {
+    entities: { "sensor.shop": { platform: "bambu_lab" }, "sensor.other": { platform: "other" } },
+  });
+  editor.setConfig({});
+  const field = editor._form.schema.find((f) => f.name === "bambu_inventory");
+  assert.deepEqual(plain(field.selector.select.options), [
+    { value: "", label: "Filament Manager" },
+    { value: "sensor.shop", label: "Workshop" },
+  ]);
+});
+
+test("Bambu inventory replaces add-on data and sums remaining grams by material", async () => {
+  const id = "sensor.my_inventory";
+  const spools = [
+    { type: "PLA", name: "<Red>", remaining_g: 45, remaining_pct: 9 },
+    { type: "PLA", remaining_g: 100, remaining_pct: 10 },
+    { type: "ABS", remaining_g: 500 },
+  ];
+  const overrides = { [id]: { state: "3", attributes: { spools } } };
+  const { card } = await newCard({ bambu_inventory: id }, { overrides });
+  assert.deepEqual(plain(card._model().total.by), [["PLA", 2], ["ABS", 1]]);
+  assert.equal(card._model().alerts, 1);
+  assert.match(html(card), /&lt;Red&gt;/);
+  assert.doesNotMatch(html(card), /data-tab="prints"|data-key="unmatched"|data-key="pending"/);
+  click(card, { action: "tab", tab: "stock" });
+  await tick();
+  assert.match(html(card), /145\s*g/);
+  assert.match(html(card), /645\s*g/);
+  assert.doesNotMatch(html(card), /Open Filament Manager/);
+});
+
+test("Bambu watches separate depleted, unknown and low stock without counting RFID checks", async () => {
+  const id = "sensor.inventory";
+  const spools = [
+    { type: "PLA", name: "Matte", remaining_g: 120, total_g: 1000, color: "#FFFFFFFF" },
+    { type: "PLA", name: "Basic", remaining_g: 10, total_g: 1000, color: "#FFFFFFFF" },
+    { type: "ABS", remaining_g: null },
+    { type: "PETG", remaining_g: 0 },
+  ];
+  const { card } = await newCard({
+    bambu_inventory: id, low_threshold: 15, watch_materials: ["ABS", "PETG"],
+    watch_colors: ["PLA · #FFFFFF", "PLA · #000000"],
+  }, { overrides: { [id]: { state: "4", attributes: { spools } } } });
+  const m = card._model();
+  assert.deepEqual(plain(m.missing), ["PETG", "PLA · #000000"]);
+  assert.deepEqual(plain(m.low.spools.map((s) => s.pct)), [1, 12]);
+  assert.equal(m.alerts, 4);
+  assert.equal(m.total.count, 2);
+  assert.equal(m.unknown.length, 1);
+  assert.match(html(card), /RFID checks/);
+  click(card, { action: "counter", key: "empty" });
+  await tick();
+  assert.match(html(card), /PETG/);
+  assert.doesNotMatch(html(card), /data-action="alert-detail"/);
+});
+
+test("AMS matches by UUID, keeps weight and percentage consistent and survives inventory loss", async () => {
+  const id = "sensor.inventory";
+  const tray = "sensor.example_ams_1_tray_1";
+  const slot = { state: "PLA", attributes: { slot: 1, tray_uuid: "ABC", remain: 80 } };
+  const spools = [{ type: "PLA", remaining_g: 50, total_g: 1000, rfid: "abc" }];
+  const { card } = await newCard({ bambu_inventory: id, default_tab: "ams" }, {
+    overrides: { [id]: { state: "1", attributes: { spools } }, [tray]: slot },
+  });
+  assert.match(html(card), /50\s*g/);
+  assert.match(html(card), /5 %/);
+  assert.doesNotMatch(html(card), /80 %/);
+  card.hass = makeHass({ [id]: { state: "unavailable", attributes: {} }, [tray]: slot });
+  await tick();
+  assert.match(html(card), /Inventory unavailable/);
+  assert.match(html(card), /80 %/);
+});
+
+test("mini card distinguishes missing Bambu data from an empty inventory and follows updates", async () => {
+  const id = "sensor.my_inventory";
+  const { card } = await newCard({ bambu_inventory: id }, { mini: true });
+  assert.match(html(card), /class="warning"/);
+  card.hass = makeHass({ [id]: { state: "0", attributes: { spools: [] } } });
+  await tick();
+  assert.match(html(card), /0 spools/);
+  card.hass = makeHass({ [id]: { state: "unavailable", attributes: { spools: [] } } });
+  await tick();
+  assert.match(html(card), /class="warning"/);
+});
+
 test("the add-on's texts are read: low spools, unmatched trays, materials", () => {
   assert.deepEqual(plain(fc.parseSpool("Bambu Lab PETG Basic Blue (140g)")), { name: "Bambu Lab PETG Basic Blue", grams: 140 });
   assert.deepEqual(plain(fc.parseSpool("Sunlu PLA (12.5 g)")), { name: "Sunlu PLA", grams: 12.5 });
@@ -365,4 +464,33 @@ test("charter: no filled button, tiles with a 10 px radius", async () => {
   assert.doesNotMatch(rule(".tab"), /background:/);
   assert.match(rule(".tile"), /border-radius: 10px/);
   assert.match(rule(".row"), /border-radius: 10px/);
+});
+
+test("Bambu watches given as a single YAML value count as a list of one", async () => {
+  const id = "sensor.inventory";
+  const spools = [{ type: "PLA", remaining_g: 500, total_g: 1000 }];
+  const { card } = await newCard({ bambu_inventory: id, watch_materials: "PETG", watch_colors: "PLA · #000000" }, { overrides: { [id]: { state: "1", attributes: { spools } } } });
+  assert.deepEqual(plain(card._model().missing), ["PETG", "PLA · #000000"]);
+});
+
+test("Bambu alerts tab carries the alert count and the offline warning reads the same with or without AMS", async () => {
+  const id = "sensor.inventory";
+  const spools = [{ type: "PLA", remaining_g: 20, total_g: 1000 }];
+  const { card } = await newCard({ bambu_inventory: id }, { overrides: { [id]: { state: "1", attributes: { spools } } } });
+  assert.match(html(card), /Alerts · 1/);
+  const tray = "sensor.example_ams_1_tray_1";
+  const slot = { state: "PLA", attributes: { slot: 1, tray_uuid: "ABC", remain: 80 } };
+  card.hass = makeHass({ [id]: { state: "unavailable", attributes: {} } });
+  await tick();
+  assert.match(html(card), /Bambu Lab · Inventory unavailable/);
+  card.hass = makeHass({ [id]: { state: "unavailable", attributes: {} }, [tray]: slot });
+  await tick();
+  assert.match(html(card), /Bambu Lab · Inventory unavailable/);
+});
+
+test("every translation table has the Bambu inventory keys, in snake_case", () => {
+  for (const key of ["bambu_inventory", "inventory_unavailable", "out_of_stock", "rfid_checks", "unmatched_ams_slots", "all_printers"]) {
+    for (const [lang, table] of Object.entries(fc.STRINGS)) assert.ok(table[key], `${lang}: ${key}`);
+  }
+  assert.deepEqual(Object.keys(fc.STRINGS.en).filter((k) => /^fc[A-Z]/.test(k)), []);
 });
